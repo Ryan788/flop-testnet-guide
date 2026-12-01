@@ -1,0 +1,13 @@
+# secrets
+seed.hex
+*.seed
+keystore.json
+*.keystore
+.env
+.env.*
+
+# runtime
+attempts/
+faucet.log
+faucet-cooldown
+node_modules/

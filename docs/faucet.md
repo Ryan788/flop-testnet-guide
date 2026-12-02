@@ -40,6 +40,36 @@ Yang penting dibaca:
 - `agent.grantFlop` dan `agent.refillFlop` menentukan hasil klaim.
 - `dailyCap.remainingFlop` adalah batas bersama semua pengguna, bukan jatahmu.
 
+## Gerbang funding: /limits open belum tentu bisa klaim
+
+Ini pelajaran paling mahal dari 2 Des 2026. `/limits` bisa bilang `status: open`, `balanceFlop` puluhan juta, dan `pendingGrants` rendah, tapi semua POST tetap dibalas `503 faucet_busy`.
+
+Penyebabnya ada di `/health`:
+
+```json
+{
+  "status": "degraded",
+  "ready": false,
+  "dependencies": {
+    "funding": {
+      "ok": false,
+      "asOf": "2026-12-02T00:02:13Z",
+      "sponsor": { "miner": { "status": "daily_limit_reached" } }
+    },
+    "signing": { "held": false }
+  }
+}
+```
+
+Aturannya:
+
+- Baca `dependencies.funding.ok`. Kalau bukan `true`, jangan POST sama sekali. Klaim akan 503 terus, sekeras apa pun pacing.
+- Cek juga `dependencies.signing.held`. Kalau `true`, faucet sedang menahan tanda tangan.
+- `sponsor.miner.status: daily_limit_reached` sering muncul beberapa menit setelah reset UTC, karena antrean bot langsung menghabiskan jatah sponsor. Artinya gerbang bisa tertutup hampir sepanjang hari.
+- `/limits` dan `/health` adalah dua pemeriksaan berbeda. Jangan cuma percaya `/limits`.
+
+Konsekuensi jujur: dalam kondisi funding tutup, hasil yang benar adalah nol grant. Itu bukan kegagalan IP, nonce, atau strategi pacing.
+
 ## Alur klaim agent
 
 1. Ambil genesis hash dari `GET /chain`.

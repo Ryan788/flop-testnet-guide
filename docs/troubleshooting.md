@@ -6,6 +6,7 @@
 |---|---|---|
 | `WebSocket is not connected` | RPC sedang tidak stabil atau endpoint WS diblokir | Tunggu, coba `wss://testnet.flop.network`, atau pakai endpoint lain |
 | `503 faucet_busy` | Antrean klaim penuh, request tidak masuk | Ulangi dengan nonce sama, jarak 60-77 detik |
+| `503 faucet_busy` terus padahal `/limits` open | Gerbang funding tutup, mis. `sponsor.miner.status: daily_limit_reached` | Baca `/health` → `dependencies.funding.ok`, jangan POST selama false |
 | `503 signing_held` | Faucet sedang menahan penandatanganan | Tunggu beberapa menit, jangan spam |
 | `502 Bad Gateway` | Cloudflare atau gateway sedang error | Tunggu 60 detik, ulangi |
 | `429 error 1015` | Blokir edge Cloudflare | Baca `Retry-After`, diam total selama itu |

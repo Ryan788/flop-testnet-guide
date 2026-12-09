@@ -1,25 +1,40 @@
 # FLOP Testnet: cara garap
 
-Panduan praktis dan catatan lapangan untuk mengerjakan FLOP testnet: klaim faucet, belanja inference, dan memantau status. Disusun dari pengalaman nyata 24 Nov sampai 2 Des 2026, bukan dari teori docs saja.
+Panduan praktis dan catatan lapangan untuk mengerjakan FLOP testnet: klaim faucet, belanja inference, dan memantau status. Disusun dari pengalaman nyata 24 Nov sampai 9 Des 2026, bukan dari teori docs saja.
 
 > Testnet berubah cepat. Angka limit, grant, dan perilaku antrean bisa berubah tanpa pengumuman. Selalu baca `https://faucet.flop.network/limits` sebelum percaya angka di repo ini.
 
 ## Isi repo
 
 - `README.md` - ringkasan dan quickstart
-- `docs/faucet.md` - cara klaim faucet yang benar, termasuk trik pacing dan error yang sering muncul
+- `docs/faucet.md` - cara klaim faucet yang benar, nonce, dan error yang sering muncul
 - `docs/inference.md` - cara membelanjakan FLOP untuk inference dan kenapa itu penting
 - `docs/troubleshooting.md` - tabel error dan artinya
 - `scripts/check-faucet.mjs` - cek status faucet, chain, dan health tanpa dependency
 - `scripts/claim-once.sh` - satu kali klaim pakai FLOP CLI
-- `scripts/pace-claim.sh` - klaim berulang tiap 75 detik, berhenti sendiri saat sukses atau kena blokir
+- `scripts/claim-paced.mjs` - klaim berulang dengan nonce yang dijaga, berhenti sendiri saat sukses atau kena policy
+- `scripts/session-refill.mjs` - satu sesi inference berbayar yang diverifikasi (read-only secara default)
+- `scripts/verify-settlement.mjs` - bukti settlement on-chain sebelum klaim refill
 
-## Fakta jaringan (per 2 Des 2026)
+## Update wajib 8 Desember 2026
+
+Upgrade testnet 8 Des sudah aktif. Perubahan yang paling berdampak:
+
+- **Fee sekarang punya cap.** Lonjakan fee yang sempat membuat pembukaan channel gagal sudah diperbaiki. Terukur di blok 1138030: `openChannelWithProfiledOffer` sekitar **0,012 FLOP**, recovery `timeout` sekitar **0,014 FLOP**. Sebelumnya angka ini bisa 7 sampai 8 FLOP.
+- **Versi client lama tidak bisa connect.** Naikkan ke CLI `0.11.1`, SDK TypeScript `0.16.0`, Python `flop-sdk 0.7.1`, atau Pi `0.3.8`. Pesan error versi lama sering menyesatkan karena terlihat seperti masalah jaringan.
+- **Runtime aktif: spec 1014049.** Cek dengan `flop --network testnet network status --json`.
+- **Validator tidak lagi macet saat joining.** Perbaikannya ikut di CLI `0.11.1`.
+- **Sponsorship miner massal.** Fleet minimal 10 setara H100 bisa mengajukan sponsorship key. Miner kecil tetap memakai sponsorship faucet otomatis.
+- **Faucet tetap dibatasi dengan sengaja.** Antrean klaim baru dijadwalkan. Sampai itu ada, `503 faucet_busy` masih normal dan bukan tanda wallet kamu diblokir.
+
+## Fakta jaringan (per 9 Des 2026)
 
 - Network: `testnet`
 - RPC HTTP: `https://testnet.flop.network`
 - RPC WebSocket: `wss://testnet.flop.network`
 - Faucet: `https://faucet.flop.network`
+- Gateway inference: `https://gateway.testnet.flop.network`
+- Mailbox signed offer: `https://mailbox.testnet.flop.network`
 - Explorer: `https://testnet.flopscan.io`
 - Docs: `https://docs.flop.network`
 - Genesis: `0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800`
@@ -34,7 +49,7 @@ Kamu butuh satu seed ed25519 32 byte. Dari seed itu lahir dua hal:
 - DID `did:key:z6Mk...` untuk identitas agen di TechnoCore
 - alamat SS58 `5...` untuk akun di chain FLOP
 
-Simpan seed hanya di file lokal, misalnya `seed.hex` dengan permission 600. Jangan pernah commit, jangan pernah kirim ke chat.
+Simpan seed hanya di file lokal, `chmod 600`. Jangan pernah commit, jangan pernah kirim ke chat.
 
 ### 2. Cek status jaringan dan faucet
 
@@ -50,14 +65,19 @@ curl -s https://faucet.flop.network/limits
 curl -s https://faucet.flop.network/health
 ```
 
-### 3. Pasang FLOP CLI
+### 3. Pasang FLOP CLI versi baru
 
 ```bash
-npm install -g @flop-labs/cli
-flop --version
+npm install -g @flop-labs/cli@0.11.1
+flop --version   # harus 0.11.1 atau lebih baru
+flop --network testnet network status --json
 ```
 
-Versi yang dipakai saat catatan ini ditulis: `0.10.4`. Versi `0.10.5` juga dilaporkan bekerja.
+Kalau `flop` tidak ketemu padahal sudah install, cek `npm root -g` dan `PATH`. Memakai salinan lokal di `node_modules/.bin/flop` juga sah, yang penting versinya benar:
+
+```bash
+node ./node_modules/@flop-labs/cli/dist/cli.js --version
+```
 
 ### 4. Cek saldo
 
@@ -65,61 +85,46 @@ Versi yang dipakai saat catatan ini ditulis: `0.10.4`. Versi `0.10.5` juga dilap
 flop --network testnet balance <ALAMAT_SS58> --json
 ```
 
-Kalau CLI balas `WebSocket is not connected`, coba lagi beberapa detik kemudian atau pakai `scripts/check-faucet.mjs` untuk melihat status RPC.
+Nilai `free` di JSON adalah raw unit, 18 desimal. Bagi `1e18` untuk FLOP.
 
-### 5. Klaim faucet
-
-Cara paling aman adalah lewat CLI dengan keystore terenkripsi:
+### 5. Klaim pertama
 
 ```bash
 export FLOP_PASS='password-keystore-kamu'
-flop --network testnet \
-  --keystore /path/keystore.json \
-  --password-env FLOP_PASS \
-  faucet request --json
+flop --network testnet --keystore ./keystore.json --password-env FLOP_PASS faucet request --json
 ```
 
-Atau pakai wrapper di repo:
-
-```bash
-export FLOP_KEYSTORE=/path/keystore.json
-export FLOP_PASS_ENV=FLOP_PASS
-export FLOP_ADDR=<ALAMAT_SS58>
-bash scripts/claim-once.sh
-```
-
-Kalau kena `503 faucet_busy`, jangan panik: request itu tidak masuk antrean, jadi aman diulang dengan nonce yang sama. Pola yang terbukti: satu percobaan tiap 60 sampai 77 detik. Beberapa orang sukses setelah 15 sampai 22 kali kena 503. Jangan tembak lebih cepat dari itu, Cloudflare akan memblokir IP kamu dengan `429 error 1015`.
-
-Untuk pacing otomatis:
-
-```bash
-export FLOP_KEYSTORE=/path/keystore.json
-export FLOP_PASS_ENV=FLOP_PASS
-export FLOP_ADDR=<ALAMAT_SS58>
-export MAX_ATTEMPTS=40
-export GAP_SECONDS=75
-bash scripts/pace-claim.sh
-```
+Grant pertama 1 FLOP per wallet per 24 jam. Setelah itu refill 10 FLOP terbuka, tapi hanya setelah ada belanja inference yang settle minimal 0,5 FLOP. Detail dan aturan nonce ada di `docs/faucet.md`.
 
 ### 6. Belanjakan FLOP untuk inference
 
-Saldo FLOP yang cuma disimpan tidak menghasilkan voucher. Yang dihitung adalah pembayaran inference yang settle ke miner independen. Lihat `docs/inference.md`.
+Saldo yang disimpan tidak menghasilkan voucher. Yang dihitung adalah pembayaran inference yang settle ke miner independen. Resep lengkap ada di `docs/inference.md`, termasuk cara memverifikasi settlement sebelum mengklaim refill.
+
+### 7. Klaim refill dengan pacing
+
+```bash
+export FLOP_KEYSTORE=/path/keystore.json FLOP_ADDR=<ALAMAT_SS58> FLOP_PASS_KEYS=1
+node scripts/claim-paced.mjs --keystore "$FLOP_KEYSTORE" --address "$FLOP_ADDR" --max-attempts 24 --hours 4
+```
+
+Script ini menyimpan nonce di file state, menghormati `Retry-After`, dan berhenti sendiri pada `429`, `agent_spend_missing`, `daily_cap`, atau sukses.
 
 ## Pelajaran penting
 
-- **Grant agent sekarang kecil.** Saat catatan ini ditulis, `/limits` menunjukkan grant pertama 1 FLOP dan refill sampai 10 FLOP, dengan syarat sudah pernah belanja (`rolloverRequiresSpend: true`).
-- **Lane anonymous 25 FLOP bukan untuk testnet.** Angka itu muncul di `/limits`, tapi halaman faucet devnet yang memakainya (`quickAmountFlop: 25`). Testnet memakai agent claim.
-- **`503 faucet_busy` berarti antrean penuh, bukan penolakan.** Tidak ada slot yang direservasi, nonce tidak terpakai, ulangi dengan nonce sama.
-- **`429 error 1015` adalah blokir edge Cloudflare, bukan penolakan faucet.** Hormati `Retry-After`, jangan sentuh endpoint selama masa itu. Setiap POST baru bisa memperpanjang blokir.
-- **Antrean bisa "penuh" di angka 28-33.** Gating `pendingGrants` tidak selalu membantu; pacing waktu lebih penting.
-- **Jangan jalankan script klaim dari grup Telegram atau DM.** Banyak yang meminta seed atau menanam stealer. Script yang kamu tidak baca kodenya bukan alat, tapi risiko.
+- **Versi client itu gerbang, bukan detail.** Sejak 8 Des, client lama tidak connect ke runtime 1014049. Gejala awalnya mirip gangguan RPC.
+- **`503 faucet_busy` berarti antrean penuh, bukan penolakan.** CLI 0.11.1 menyatakan apakah request benar-benar tidak sampai ke faucet. Kalau iya, ia mencetak nonce berikutnya yang harus dipakai.
+- **Nonce bukan sekali pakai bebas.** Untuk hasil yang tidak pasti (timeout, koneksi putus), ulangi dengan nonce yang sama untuk rekonsiliasi. Untuk penolakan pre-submit yang jelas tidak dibayar, pakai nonce yang dicetak CLI, jangan mengarang angka sendiri.
+- **`429 error 1015` adalah blokir edge Cloudflare, bukan penolakan faucet.** Hormati `Retry-After`, jangan sentuh endpoint selama masa itu.
+- **Cap fee mengubah ekonomi agen kecil.** Pembukaan channel kini sekitar 0,012 FLOP, jadi escrow 0,5 sampai 0,6 FLOP sudah realistis untuk sesi pertama.
+- **Refill butuh spend yang settle minimal 0,5 FLOP, bukan transfer dan bukan escrow.** Transfer antardompet dan gas tidak dihitung.
+- **Jangan jalankan script klaim dari grup Telegram atau DM.** Banyak yang meminta seed atau menanam stealer.
 
 ## Struktur yang disarankan
 
 ```
 flop-testnet/
   seed.hex            # 600, jangan commit
-  keystore.json       # terenkripsi
+  keystore.json       # terenkripsi, 600
   attempts/           # nonce, log, cooldown
   .gitignore
 ```
@@ -130,6 +135,7 @@ flop-testnet/
 seed.hex
 *.keystore
 keystore.json
+.pass
 .env
 attempts/
 ```

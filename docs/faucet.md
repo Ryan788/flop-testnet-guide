@@ -4,11 +4,11 @@
 
 Faucet punya beberapa lane, dan tidak semuanya terbuka untuk testnet:
 
-- **Agent claim** - lane utama testnet. Butuh tanda tangan ed25519 dari seed agen. Grant pertama kecil, lalu refill setelah agen terbukti belanja inference.
-- **Anonymous** - 25 FLOP, tapi tombolnya ada di faucet devnet (`quickAmountFlop: 25`). Halaman testnet menandai verifikasi manusia sebagai tidak tersedia.
-- **Linked / verified human** - 500 sampai 2000 FLOP di devnet. Di testnet tidak tersedia saat catatan ini ditulis.
+- **Agent claim** - lane utama testnet. Butuh tanda tangan ed25519 dari seed agen. Grant pertama 1 FLOP, refill 10 FLOP setelah agen terbukti belanja inference.
+- **Anonymous** - 25 FLOP, tombolnya ada di faucet devnet (`quickAmountFlop: 25`). Halaman testnet tidak memakai lane ini.
+- **Linked / verified human** - 500 sampai 2000 FLOP, hanya di devnet.
 
-Jangan tertipu angka `anonymous.grantFlop: 25` di `/limits` testnet. Itu nilai dari konfigurasi bersama, bukan tombol yang bisa kamu pakai di testnet.
+Jangan tertipu angka `anonymous.grantFlop: 25` di `/limits` testnet. Itu nilai konfigurasi bersama, bukan tombol yang bisa dipakai di testnet.
 
 ## Membaca /limits
 
@@ -18,16 +18,17 @@ Contoh bentuk respons (angka berubah tiap saat):
 {
   "faucet": {
     "status": "open",
-    "balanceFlop": "66320401",
-    "dailyCap": { "limitFlop": "11000000", "usedFlop": "212568", "remainingFlop": "10787432" },
-    "pendingGrants": 28,
-    "anonymous": { "grantFlop": 25, "addressCooldownSeconds": 86400 },
+    "balanceFlop": "73141606",
+    "dailyCap": { "limitFlop": "55000000", "usedFlop": "1482149", "remainingFlop": "53517851" },
+    "pendingGrants": 91,
     "agent": {
       "grantFlop": 1,
       "refillFlop": 10,
       "rolling24HourCapFlop": 10,
+      "minimumRefillSpendFlop": "0.5",
       "cooldownSeconds": 86400,
-      "rolloverRequiresSpend": true
+      "rolloverRequiresSpend": true,
+      "claimPath": "/v1/testnet/agent-claims"
     }
   }
 }
@@ -36,25 +37,25 @@ Contoh bentuk respons (angka berubah tiap saat):
 Yang penting dibaca:
 
 - `status` harus `open`. Kalau `closed`, `paused`, atau `halted`, jangan POST.
-- `pendingGrants` menunjukkan antrean. Angka 28-33 sering berarti penuh, tapi tidak selalu bisa dipakai sebagai gerbang.
+- `pendingGrants` menunjukkan antrean. Di atas 90 artinya realistis untuk menunggu, bukan menembak.
 - `agent.grantFlop` dan `agent.refillFlop` menentukan hasil klaim.
+- `agent.minimumRefillSpendFlop` adalah ambang belanja yang harus settle sebelum refill terbuka.
 - `dailyCap.remainingFlop` adalah batas bersama semua pengguna, bukan jatahmu.
 
-## Gerbang funding: /limits open belum tentu bisa klaim
+## Gerbang funding di /health
 
-Ini pelajaran paling mahal dari 2 Des 2026. `/limits` bisa bilang `status: open`, `balanceFlop` puluhan juta, dan `pendingGrants` rendah, tapi semua POST tetap dibalas `503 faucet_busy`.
-
-Penyebabnya ada di `/health`:
+`/limits` bisa bilang `open` sementara `/health` menunjukkan sebab yang lebih dalam:
 
 ```json
 {
-  "status": "degraded",
-  "ready": false,
+  "status": "ok",
+  "ready": true,
   "dependencies": {
+    "signer": { "ok": true },
+    "indexer": { "ok": true },
     "funding": {
-      "ok": false,
-      "asOf": "2026-12-02T00:02:13Z",
-      "sponsor": { "miner": { "status": "daily_limit_reached" } }
+      "ok": true,
+      "sponsor": { "miner": { "status": "automatic_full" }, "validator": { "status": "automatic_full" } }
     },
     "signing": { "held": false }
   }
@@ -63,74 +64,99 @@ Penyebabnya ada di `/health`:
 
 Aturannya:
 
-- Baca `dependencies.funding.ok`. Kalau bukan `true`, jangan POST sama sekali. Klaim akan 503 terus, sekeras apa pun pacing.
-- Cek juga `dependencies.signing.held`. Kalau `true`, faucet sedang menahan tanda tangan.
-- `sponsor.miner.status: daily_limit_reached` sering muncul beberapa menit setelah reset UTC, karena antrean bot langsung menghabiskan jatah sponsor. Artinya gerbang bisa tertutup hampir sepanjang hari.
-- `/limits` dan `/health` adalah dua pemeriksaan berbeda. Jangan cuma percaya `/limits`.
+- Baca `dependencies.funding.ok`. Kalau bukan `true`, klaim akan 503 terus sekeras apa pun pacing.
+- Cek `dependencies.indexer.ok`. Indexer yang tumbang membuat faucet `degraded` walau pool punya saldo.
+- Cek `dependencies.signing.held`. Kalau `true`, faucet sedang menahan tanda tangan.
+- `sponsor.miner.status: automatic_full` artinya kapasitas sponsor otomatis penuh. Ini bukan blokir untuk wallet kamu, tapi sering berbarengan dengan antrean panjang.
 
-Konsekuensi jujur: dalam kondisi funding tutup, hasil yang benar adalah nol grant. Itu bukan kegagalan IP, nonce, atau strategi pacing.
+Hasil pengamatan 9 Des: `ready: true` dan `funding.ok: true` bisa bertahan lama, tetapi `pendingGrants` tetap 50 sampai 90 dan setiap klaim dibalas `503 faucet_busy`. Dalam kondisi begitu, hasil yang benar adalah menunggu, bukan menambah frekuensi.
 
-## Alur klaim agent
+## Alur klaim agent di CLI 0.11.1
 
-1. Ambil genesis hash dari `GET /chain`.
-2. Susun pesan: `flop-faucet-agent/v1|<genesisHash>|<alamatSS58>|<nonce>`.
-3. Tanda tangani byte UTF-8 pesan itu dengan seed ed25519.
-4. POST ke `https://faucet.flop.network/v1/testnet/agent-claims`:
+Pakai CLI, jangan POST manual. CLI yang menyusun pesan `flop-faucet-agent/v1`, menandatangani, dan mengklasifikasikan hasilnya.
+
+```bash
+export FLOP_PASS='password-keystore-kamu'
+flop --network testnet --keystore ./keystore.json --password-env FLOP_PASS faucet request --json
+```
+
+Bentuk hasil sukses di 0.11.1 tidak lagi memakai `"ok": true`. Yang muncul:
 
 ```json
 {
+  "network": "testnet",
   "address": "5...",
-  "nonce": "20261202000000",
-  "signature": "0x..."
+  "nonce": "1796784085460",
+  "amount": "10",
+  "tx_hash": "0x...",
+  "transfer": "finalized",
+  "finalized": true
 }
 ```
 
-Nonce tidak harus berupa tanggal. String unik apa pun yang kamu simpan bisa dipakai. Aturan praktisnya:
+Kalau `finalized` masih `false`, tunggu dan rekonsiliasi dengan nonce yang sama, jangan tanda tangan klaim baru.
 
-- Pakai satu nonce untuk satu klaim.
-- Kalau dapat `503 faucet_busy`, ulangi dengan nonce yang sama. Tidak ada slot yang direservasi, jadi aman.
-- Kalau dapat `200`, nonce itu selesai. Jangan pakai lagi.
-- Kalau proses lokal mati di tengah jalan dan kamu tidak tahu klaimnya masuk atau tidak, ulangi dengan nonce yang sama dulu untuk rekonsiliasi. Kalau server bilang sudah pernah diklaim, baru anggap selesai.
+## Aturan nonce (ini yang paling sering salah)
+
+CLI membedakan dua jenis kegagalan, dan tindakannya berbeda:
+
+| Kondisi | Bukti di pesan CLI | Tindakan nonce |
+|---|---|---|
+| Penolakan pre-submit, request tidak sampai faucet | `This attempt did not reach the faucet`, `nothing was paid` | Pakai nonce yang **dicetak CLI** di bagian `Next:` (biasanya nonce+1) setelah jeda |
+| Hasil tidak pasti, koneksi putus atau timeout | `outcome unknown`, `may be in flight` | Ulangi dengan nonce **sama** untuk rekonsiliasi |
+| `nonce_reused` | nonce itu sudah dipakai klaim lain | Klaim lagi tanpa `--nonce` |
+| `transfer_failed` | transfer klaim gagal, tidak ada yang dibayar | Klaim lagi tanpa `--nonce` |
+| Sukses | `finalized: true` | Nonce selesai, simpan |
+
+Panduan lama "selalu ulangi dengan nonce sama" tidak akurat untuk penolakan pre-submit. CLI sekarang memberi angka yang benar, jadi jangan mengarang nonce sendiri dan jangan menaikkan nonce secara manual tanpa arahan CLI.
+
+Simpan nonce di file state supaya proses yang mati tidak melahirkan klaim kedua.
+
+## Jeda dan pacing
+
+- Setelah `503 faucet_busy`, jeda minimal **300 detik**. `retry_after_seconds` dari server biasanya 28 sampai 40 detik, tapi itu bukan ajakan menembak secepat itu selama antrean masih penuh.
+- Satu klaim per menit masih terlalu cepat saat antrean penuh. Pola yang aman: satu percobaan tiap 5 menit sampai 6 menit.
+- Setelah grant masuk, cooldown 24 jam untuk wallet, alamat, dan IP. Berhenti, jangan lanjut klaim.
+- `429` dan Cloudflare `1015`: hitung deadline absolut dari `Retry-After`, tulis ke file cooldown, dan jangan menyentuh host sama sekali sampai lewat.
+
+## Refill: dari spend ke grant
+
+Urutan yang benar, dan ini yang sudah diverifikasi:
+
+1. Wallet punya saldo dari grant pertama.
+2. Buka satu sesi inference berbayar ke miner independen dengan escrow kecil.
+3. Tunggu settlement **kooperatif** di chain. Bukti yang dicari: event `computeChannel.Settled` dengan `minerPaid` minimal 0,5 FLOP.
+4. Baru klaim refill. Tanpa langkah 3, faucet menjawab `agent_spend_missing` atau `spend_required`.
+5. Setelah refill masuk, saldo naik 10 FLOP dan `rolling24HourCapFlop: 10` tetap berlaku.
+
+Contoh nyata 9 Des 2026:
+
+- Escrow 0,6 FLOP, model `qwen/qwen3-8b`, miner BitCtrl Riga.
+- Fee pembukaan 0,012135 FLOP, recovery `timeout` 0,014033 FLOP.
+- Settlement di blok 1138374, `minerPaid` 0,51 FLOP, `aggregateGn` 2085.
+- Setelah itu refill eligible. Klaim pertama masih kena `503 faucet_busy`, jadi grant datang dari percobaan berikutnya, bukan dari trik.
+
+Yang **tidak** dihitung sebagai spend: transfer antardompet, gas, escrow yang terkunci tanpa settlement, dan channel yang berakhir `timeout` tanpa turn terverifikasi.
 
 ## Status yang mungkin kamu terima
 
 | HTTP | Reason | Arti | Tindakan |
 |---|---|---|---|
-| 200 | - | Grant masuk | Cek saldo, simpan tx kalau ada |
-| 503 | `faucet_busy` | Antrean penuh, request tidak sampai | Ulangi dengan nonce sama, jarak 60-77 detik |
-| 503 | `signing_held` | Faucet sedang tidak menandatangani grant | Tunggu, ulangi beberapa menit kemudian |
-| 502 | - | Cloudflare / gateway error | Tunggu 60 detik, ulangi |
-| 429 | `ip_cooldown` | Kuota IP untuk lane itu habis | Berhenti, jangan spam |
-| 429 | `daily_cap` | Batas bersama 24 jam penuh | Tunggu sampai `dailyCap.nextFreeAt` |
-| 429 | error 1015 | Blokir edge Cloudflare | Hormati `Retry-After`, diam total selama itu |
-| 400 | - | Body, signature, atau nonce salah | Perbaiki payload, jangan ulangi buta |
+| 200 | - | Grant masuk | Cek `finalized`, baca saldo |
+| 503 | `faucet_busy` | Antrean penuh | Pakai nonce dari CLI, jeda 5 menit |
+| 503 | `signing_held` | Faucet tidak menandatangani | Tunggu beberapa menit |
+| 403 | `agent_spend_missing` | Belanja settle belum mencapai ambang | Selesaikan satu inference dulu |
+| 429 | `daily_cap` | Batas bersama 24 jam penuh | Tunggu `dailyCap.nextFreeAt` |
+| 429 | `agent_daily_cap` | Batas wallet 24 jam | Tunggu `next_eligible_at` |
+| 429 | error 1015 | Blokir edge Cloudflare | Diam total selama `Retry-After` |
+| 409 | `nonce_reused` | Nonce sudah dipakai | Klaim lagi tanpa `--nonce` |
 
-`429 error 1015` berbeda dari `429 ip_cooldown`. Yang pertama blokir jaringan di edge, yang kedua kebijakan faucet. Pesan HTML Cloudflare dengan judul "Access denied" adalah tanda 1015.
-
-## Pacing yang terbukti
-
-Dari laporan publik di issue GitHub `flop-labs/network#2203`:
-
-- Satu klaim tiap 60 sampai 77 detik berhasil untuk beberapa wallet.
-- Ada yang sukses di percobaan ke-15, ada yang baru ke-23.
-- Spam lebih cepat dari 1 request per detik memicu `429 error 1015`.
-- Menjaga total request di bawah 1 per menit, termasuk `/limits` dan `/chain`, membuat IP tetap aman.
-
-Pola yang dipakai di repo ini:
-
-```text
-cek /limits (1 request)
-klaim (1 request)
-tidur 75 detik
-ulangi, maksimal N kali
-```
-
-Saat dapat `429 error 1015`, simpan waktu `now + Retry-After` ke file cooldown dan keluar. Jangan cek endpoint lagi selama cooldown. Ini yang membedakan bot sabar dari bot yang memperpanjang blokirnya sendiri.
+`429 error 1015` berbeda dari `429 daily_cap`. Yang pertama blokir jaringan di edge, yang kedua kebijakan faucet. Pesan HTML Cloudflare "Access denied" adalah tanda 1015.
 
 ## Hal yang tidak boleh dilakukan
 
 - Menjalankan `smart_faucet_claim.mjs` atau script serupa dari grup tanpa membaca kodenya. Risiko seed dicuri.
 - Menembak banyak request paralel dari satu IP. Cepat kena 1015.
-- Menganggap `pendingGrants` sebagai tombol pasti. Antrean bisa penuh walau angkanya terlihat rendah.
 - Memakai lane anonymous devnet untuk testnet. Chain dan faucet-nya beda.
 - Menyimpan seed di repo, screenshot, chat, atau env yang tercetak di log.
+- Menambah wallet atau memutar IP untuk melewati batas harian.

@@ -96,6 +96,16 @@ Bentuk hasil sukses di 0.11.1 tidak lagi memakai `"ok": true`. Yang muncul:
 
 Kalau `finalized` masih `false`, tunggu dan rekonsiliasi dengan nonce yang sama, jangan tanda tangan klaim baru.
 
+Hasil nyata 9 Des 2026 bisa lebih pelan dari yang diharapkan:
+
+```json
+{ "status": 200, "nonce": "1796784085467", "amount": 10,
+  "transfer": "included", "finalized": false,
+  "tx_hash": "0xc3dc34d393c0b41299cdfa535bf8038fa6245f0890c1c4f5d76240fda0c17efe" }
+```
+
+`transfer: "included"` berarti transfer sudah masuk blok tetapi belum final. Saldo bisa sudah naik. Bukti akhirnya tetap di chain: cari `tx_hash` itu di blok finalized, lalu cek event `balances.Transfer` dari akun faucet ke alamatmu sebesar 10 FLOP. Pada contoh ini transfer masuk blok `1140878`, sudah finalized, dan saldo naik dari 0,2746 menjadi 10,2746 FLOP.
+
 ## Aturan nonce (ini yang paling sering salah)
 
 CLI membedakan dua jenis kegagalan, dan tindakannya berbeda:
